@@ -13,15 +13,23 @@ import {
   useWindowDimensions,
 } from "react-native";
 
-const CARD_BACKGROUNDS_BASE =
-  "https://raw.githubusercontent.com/muhammederdem/credit-card-form/master/src/assets/images/";
-const CARD_BRANDS_BASE =
-  "https://raw.githubusercontent.com/muhammederdem/credit-card-form/master/src/assets/images/";
+const BRAND_LOGOS = {
+  visa: require("./assets/images/visa.png"),
+  amex: require("./assets/images/amex.png"),
+  mastercard: require("./assets/images/mastercard.png"),
+  discover: require("./assets/images/discover.png"),
+  troy: require("./assets/images/troy.png"),
+};
 
+const CHIP = require("./assets/images/chip.png");
+
+// Every file in assets/images whose name is a number + .jpeg (1.jpeg … 25.jpeg)
+const bgContext = require.context("./assets/images", false, /^\.\/\d+\.jpeg$/);
+const BACKGROUNDS = bgContext.keys().map(bgContext);
+
+const randomBackground = () => Math.floor(Math.random() * BACKGROUNDS.length);
 const AMEX_MASK = "#### ###### #####";
 const OTHER_MASK = "#### #### #### ####";
-
-const randomBackground = () => Math.floor(Math.random() * 25) + 1;
 
 export default function CreditCardScreen() {
   const { width } = useWindowDimensions();
@@ -49,6 +57,20 @@ export default function CreditCardScreen() {
 
     return "visa"; // default
   }, [cardNumber]);
+  const expiryError = useMemo(() => {
+    if (cardYear.length < 4) return null;   // still typing, don't complain yet
+
+    const year = Number(cardYear);
+    if (year < minCardYear || year > minCardYear + 10) {
+      return `Year must be between ${minCardYear} and ${minCardYear + 10}`;
+    }
+
+    const currentMonth = new Date().getMonth() + 1;  // getMonth() is 0-based!
+    if (cardMonth.length === 2 && year === minCardYear && Number(cardMonth) < currentMonth) {
+      return "This card has expired";
+    }
+    return null;
+  }, [cardMonth, cardYear, minCardYear]);
 
   const cardNumberMask = useMemo(
     () => (cardType === "amex" ? AMEX_MASK : OTHER_MASK),
@@ -57,41 +79,18 @@ export default function CreditCardScreen() {
 
   const formattedCardNumber = useMemo(() => {
     const digits = cardNumber.replace(/\D/g, "");
-    const maskChars = cardNumberMask.split("");
-    const result = [];
+    let d = 0;
 
-    for (let i = 0, d = 0; i < maskChars.length; i++) {
-      const m = maskChars[i];
-      if (m === "#") {
-        if (d < digits.length) {
-          const shouldMask =
-            cardType === "amex"
-              ? i > 4 && i < 14
-              : i > 4 && i < 15;
-          result.push(shouldMask ? "*" : digits[d]);
-          d++;
-        } else {
-          result.push("•");
-        }
-      } else {
-        result.push(m);
-      }
-    }
+    // Go through the mask: each "#" becomes the next typed digit, or stays "#" if none is left.
+    // Spaces in the mask are kept as they are.
+    return cardNumberMask
+      .split("")
+      .map((m) => (m === "#" && d < digits.length ? digits[d++] : m))
+      .join("");
+  }, [cardNumber, cardNumberMask]);
 
-    return result.join("");
-  }, [cardNumber, cardNumberMask, cardType]);
-
-  const cardBrandSource = useMemo(() => {
-    if (!cardType) return null;
-    return { uri: `${CARD_BRANDS_BASE}${cardType}.png` };
-  }, [cardType]);
-
-  const bgSource = useMemo(
-    () => ({
-      uri: `${CARD_BACKGROUNDS_BASE}${currentBg}.jpeg`,
-    }),
-    [currentBg]
-  );
+  const cardBrandSource = BRAND_LOGOS[cardType];
+  const bgSource = BACKGROUNDS[currentBg];
 
   const handleFlip = (showBack) => {
     Animated.timing(flipAnim, {
@@ -100,6 +99,25 @@ export default function CreditCardScreen() {
       easing: Easing.inOut(Easing.ease),
       useNativeDriver: true,
     }).start();
+  };
+
+  const handleCardNumberChange = (text) => {
+    const digits = text.replace(/\D/g, "");       // keep digits only
+    const isAmex = /^3[47]/.test(digits);
+    const limited = digits.slice(0, isAmex ? 15 : 16);
+
+    let formatted;
+    if (isAmex) {
+      // 4-6-5: "3782 822463 10005"
+      formatted = [limited.slice(0, 4), limited.slice(4, 10), limited.slice(10, 15)]
+        .filter((part) => part.length > 0)        // no trailing space while typing
+        .join(" ");
+    } else {
+      // 4-4-4-4: split into chunks of up to 4
+      formatted = (limited.match(/.{1,4}/g) || []).join(" ");
+    }
+
+    setCardNumber(formatted);
   };
 
   const frontInterpolate = flipAnim.interpolate({
@@ -120,6 +138,21 @@ export default function CreditCardScreen() {
     cardYear && cardYear.length >= 2
       ? cardYear.slice(-2)
       : currentYearTwoDigits;
+
+  const handleMonthChange = (text) => {
+    const digits = text.replace(/\D/g, "").slice(0, 2);
+
+    // Typing "5" can only mean May, so show it as "05"
+    if (digits.length === 1 && Number(digits) > 1) {
+      setCardMonth("0" + digits);
+      return;
+    }
+    // Reject 00 and 13–99: don't update the state, so the input keeps its old value
+    if (digits.length === 2 && (Number(digits) < 1 || Number(digits) > 12)) {
+      return;
+    }
+    setCardMonth(digits);
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.wrapper}>
@@ -150,10 +183,7 @@ export default function CreditCardScreen() {
                 <View style={styles.cardWrapper}>
                   <View style={styles.cardTop}>
                     <Image
-                      source={{
-                        uri:
-                          "https://raw.githubusercontent.com/muhammederdem/credit-card-form/master/src/assets/images/chip.png",
-                      }}
+                      source={CHIP}
                       style={styles.cardChip}
                     />
                     <View style={styles.cardType}>
@@ -223,7 +253,7 @@ export default function CreditCardScreen() {
                   <Text style={styles.cardCvvTitle}>CVV</Text>
                   <View style={styles.cardCvvBand}>
                     <Text style={styles.cardCvvText}>
-                      {"*".repeat(cardCvv.length || 3)}
+                      {"*".repeat(cardCvv.length) + "#".repeat(Math.max(0, (cardType === "amex" ? 4 : 3) - cardCvv.length))}
                     </Text>
                   </View>
                   <View style={styles.cardTypeBack}>
@@ -249,15 +279,8 @@ export default function CreditCardScreen() {
             <TextInput
               style={styles.input}
               value={cardNumber}
-              onChangeText={(text) => {
-                const onlyDigits = text.replace(/\D/g, "");
-                let grouped = "";
-                for (let i = 0; i < onlyDigits.length; i++) {
-                  if (i !== 0 && i % 4 === 0) grouped += " ";
-                  grouped += onlyDigits[i];
-                }
-                setCardNumber(grouped.slice(0, 19));
-              }}
+              onChangeText={handleCardNumberChange}
+              maxLength={cardType === "amex" ? 17 : 19}
               keyboardType="number-pad"
               placeholder="1234 5678 9012 3456"
               onFocus={() => handleFlip(false)}
@@ -296,15 +319,13 @@ export default function CreditCardScreen() {
                 <TextInput
                   style={[styles.input, styles.expInput, styles.expInputLeft]}
                   value={cardMonth}
-                  onChangeText={(text) =>
-                    setCardMonth(text.replace(/\D/g, "").slice(0, 2))
-                  }
+                  onChangeText={handleMonthChange}
                   placeholder="MM"
                   keyboardType="number-pad"
                   onFocus={() => handleFlip(false)}
                 />
                 <TextInput
-                  style={[styles.input, styles.expInput]}
+                  style={[styles.input, styles.expInput, expiryError && styles.inputError]}
                   value={cardYear}
                   onChangeText={(text) =>
                     setCardYear(text.replace(/\D/g, "").slice(0, 4))
@@ -314,6 +335,7 @@ export default function CreditCardScreen() {
                   onFocus={() => handleFlip(false)}
                 />
               </View>
+              {expiryError && <Text style={styles.errorText}>{expiryError}</Text>}
             </View>
 
             {/* Right: CVV */}
@@ -328,7 +350,7 @@ export default function CreditCardScreen() {
                 style={styles.input}
                 value={cardCvv}
                 onChangeText={(text) =>
-                  setCardCvv(text.replace(/\D/g, "").slice(0, 3))
+                  setCardCvv(text.replace(/\D/g, "").slice(0, cardType === "amex" ? 4 : 3))
                 }
                 placeholder="123"
                 keyboardType="number-pad"
@@ -362,6 +384,8 @@ const styles = StyleSheet.create({
   },
   cardList: {
     marginBottom: -130,
+    zIndex: 2,
+    elevation: 12,
   },
   cardItem: {
     maxWidth: 430,
@@ -511,8 +535,9 @@ const styles = StyleSheet.create({
 
   formInner: {
     backgroundColor: "#fff",
-    marginTop: 160,
-    padding: 24,
+    paddingTop: 130 + 30,
+    paddingHorizontal: 24,
+    paddingBottom: 24,
     borderRadius: 10,
     shadowColor: "#5a7494",
     shadowOffset: { width: 0, height: 20 },
@@ -568,7 +593,7 @@ const styles = StyleSheet.create({
   },
   expInput: {
     flex: 1,
-    width:"100%",
+    width: "100%",
   },
   expInputLeft: {
     marginRight: 10,
@@ -592,4 +617,13 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: "500",
   },
+  errorText: {
+    color: "#d64545",
+    fontSize: 12,
+    marginTop: 4,
+  },
+  inputError: {
+    borderColor: "#d64545",
+  },
 });
+
