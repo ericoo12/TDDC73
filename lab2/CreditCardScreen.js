@@ -1,4 +1,8 @@
 // CreditCardScreen.js
+// The whole lab lives in this one component: a credit card preview on top
+// that is drawn from the same state as the form below it. Every keystroke
+// updates state -> React re-renders -> the card shows the new values.
+// That shared state is how the form and the card "talk" to each other.
 import React, { useState, useMemo, useRef } from "react";
 import {
   View,
@@ -13,6 +17,8 @@ import {
   useWindowDimensions,
 } from "react-native";
 
+// Card brand -> logo image. require() is resolved at build time by Metro,
+// so images must be listed statically (no dynamic file names).
 const BRAND_LOGOS = {
   visa: require("./assets/images/visa.png"),
   amex: require("./assets/images/amex.png"),
@@ -27,7 +33,11 @@ const CHIP = require("./assets/images/chip.png");
 const bgContext = require.context("./assets/images", false, /^\.\/\d+\.jpeg$/);
 const BACKGROUNDS = bgContext.keys().map(bgContext);
 
+// Picks a random index into BACKGROUNDS. Passed to useState as a function
+// (lazy initializer), so it only runs once on the first render.
 const randomBackground = () => Math.floor(Math.random() * BACKGROUNDS.length);
+// Card number masks: every "#" is a slot for a digit.
+// Amex uses 15 digits grouped 4-6-5, the others 16 digits grouped 4-4-4-4.
 const AMEX_MASK = "#### ###### #####";
 const OTHER_MASK = "#### #### #### ####";
 
@@ -35,17 +45,24 @@ export default function CreditCardScreen() {
   const { width } = useWindowDimensions();
   const isSmall = width < 480; // when true, CVV goes below Expiration
 
+  // One piece of state per form field (controlled inputs: the TextInput
+  // always shows what is in state, and onChangeText writes back to state).
   const [cardName, setCardName] = useState("");
   const [cardNumber, setCardNumber] = useState("");
   const [cardMonth, setCardMonth] = useState("");
   const [cardYear, setCardYear] = useState("");
   const [cardCvv, setCardCvv] = useState("");
   const [currentBg] = useState(randomBackground);
+  // Animated value for the card flip: 0 = front side, 1 = back side.
+  // useRef keeps the same Animated.Value between renders.
   const flipAnim = useRef(new Animated.Value(0)).current;
 
   const minCardYear = new Date().getFullYear();
   const currentYearTwoDigits = String(minCardYear).slice(2, 4);
 
+  // Detect the card brand from the first digits
+  // useMemo only recomputes when
+  // cardNumber changes. Unknown prefixes fall back to Visa.
   const cardType = useMemo(() => {
     const number = cardNumber.replace(/\s/g, "");
 
@@ -57,6 +74,9 @@ export default function CreditCardScreen() {
 
     return "visa"; // default
   }, [cardNumber]);
+  // Validates the expiry date. Returns an error message, or null when OK.
+  // Year must be within 10 years from now, and a month earlier than the
+  // current month is only invalid if the year is the current year.
   const expiryError = useMemo(() => {
     if (cardYear.length < 4) return null;   // still typing, don't complain yet
 
@@ -72,11 +92,14 @@ export default function CreditCardScreen() {
     return null;
   }, [cardMonth, cardYear, minCardYear]);
 
+  // Pick the mask that matches the detected brand.
   const cardNumberMask = useMemo(
     () => (cardType === "amex" ? AMEX_MASK : OTHER_MASK),
     [cardType]
   );
 
+  // The text shown on the card: the mask with typed digits filled in,
+  // e.g. "4123 45## #### ####" while the user is still typing.
   const formattedCardNumber = useMemo(() => {
     const digits = cardNumber.replace(/\D/g, "");
     let d = 0;
@@ -92,6 +115,9 @@ export default function CreditCardScreen() {
   const cardBrandSource = BRAND_LOGOS[cardType];
   const bgSource = BACKGROUNDS[currentBg];
 
+  // Animates flipAnim towards 1 (show back) or 0 (show front) in 400 ms.
+  // useNativeDriver runs the animation on the native UI thread, so it stays
+  // smooth even if JavaScript is busy.
   const handleFlip = (showBack) => {
     Animated.timing(flipAnim, {
       toValue: showBack ? 1 : 0,
@@ -101,6 +127,9 @@ export default function CreditCardScreen() {
     }).start();
   };
 
+  // onChangeText listener for the card number field. Strips everything that
+  // isn't a digit, limits the length (15 for Amex, 16 otherwise) and inserts
+  // spaces in the right groups, so the input itself is always well formatted.
   const handleCardNumberChange = (text) => {
     const digits = text.replace(/\D/g, "");       // keep digits only
     const isAmex = /^3[47]/.test(digits);
@@ -120,6 +149,9 @@ export default function CreditCardScreen() {
     setCardNumber(formatted);
   };
 
+  // Map the 0..1 animation value to rotation angles. The front turns
+  // 0 -> 180 deg and the back turns 180 -> 360 deg at the same time, and
+  // backfaceVisibility: "hidden" hides whichever side faces away from us.
   const frontInterpolate = flipAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ["0deg", "180deg"],
@@ -130,6 +162,8 @@ export default function CreditCardScreen() {
     outputRange: ["180deg", "360deg"],
   });
 
+  // What the card shows when a field is still empty: "FULL NAME" for the
+  // name, "MM" for the month and the current year's last two digits.
   const cardHolderDisplay =
     cardName.trim().length > 0 ? cardName.toUpperCase() : "FULL NAME";
 
@@ -139,6 +173,8 @@ export default function CreditCardScreen() {
       ? cardYear.slice(-2)
       : currentYearTwoDigits;
 
+  // onChangeText listener for the month: digits only, max 2 characters,
+  // auto-pads 2-9 to "02"-"09" and refuses values outside 01-12.
   const handleMonthChange = (text) => {
     const digits = text.replace(/\D/g, "").slice(0, 2);
 
@@ -155,10 +191,18 @@ export default function CreditCardScreen() {
   };
 
   return (
+    // ScrollView so the form can still be reached when the on-screen
+    // keyboard covers the lower part of the screen.
     <ScrollView contentContainerStyle={styles.wrapper}>
       <View style={styles.cardForm}>
+        {/* The card and the form overlap: cardList has a negative
+            marginBottom and a higher zIndex, so the form slides up
+            underneath it. */}
         {/* Card preview */}
         <View style={styles.cardList}>
+          {/* Front and back are absolutely positioned on top of each
+              other inside cardItem; the flip animation decides which one
+              is visible. */}
           <View style={styles.cardItem}>
             {/* FRONT */}
             <Animated.View
@@ -186,6 +230,7 @@ export default function CreditCardScreen() {
                       source={CHIP}
                       style={styles.cardChip}
                     />
+                    {/* Brand logo, changes as soon as cardType changes */}
                     <View style={styles.cardType}>
                       {cardBrandSource && (
                         <Image
@@ -252,6 +297,8 @@ export default function CreditCardScreen() {
                 <View style={styles.cardCvvSection}>
                   <Text style={styles.cardCvvTitle}>CVV</Text>
                   <View style={styles.cardCvvBand}>
+                    {/* Typed CVV digits are hidden as "*", remaining
+                        slots are shown as "#" (4 for Amex, 3 otherwise) */}
                     <Text style={styles.cardCvvText}>
                       {"*".repeat(cardCvv.length) + "#".repeat(Math.max(0, (cardType === "amex" ? 4 : 3) - cardCvv.length))}
                     </Text>
@@ -271,6 +318,9 @@ export default function CreditCardScreen() {
           </View>
         </View>
 
+        {/* The form. Each TextInput has listeners:
+            onChangeText -> validate/format and update state,
+            onFocus/onBlur -> flip the card to the side that is relevant. */}
         {/* Form */}
         <View style={styles.formInner}>
           {/* Card Number */}
@@ -280,6 +330,7 @@ export default function CreditCardScreen() {
               style={styles.input}
               value={cardNumber}
               onChangeText={handleCardNumberChange}
+              // 15/16 digits + 2/3 spaces
               maxLength={cardType === "amex" ? 17 : 19}
               keyboardType="number-pad"
               placeholder="1234 5678 9012 3456"
@@ -335,6 +386,7 @@ export default function CreditCardScreen() {
                   onFocus={() => handleFlip(false)}
                 />
               </View>
+              {/* Error message, only rendered when expiryError is set */}
               {expiryError && <Text style={styles.errorText}>{expiryError}</Text>}
             </View>
 
@@ -354,6 +406,7 @@ export default function CreditCardScreen() {
                 }
                 placeholder="123"
                 keyboardType="number-pad"
+                // Show the back of the card while the CVV is being typed
                 onFocus={() => handleFlip(true)}
                 onBlur={() => handleFlip(false)}
               />
@@ -370,6 +423,9 @@ export default function CreditCardScreen() {
   );
 }
 
+// All styling in one StyleSheet (CSS-like properties in camelCase,
+// numbers are density-independent pixels). Colours and sizes are based on
+// the CodePen example.
 const styles = StyleSheet.create({
   wrapper: {
     flexGrow: 1,
@@ -382,6 +438,8 @@ const styles = StyleSheet.create({
     width: "100%",
     alignSelf: "center",
   },
+  // Overlap: the negative margin pulls the form 130 px up under the card,
+  // zIndex/elevation keep the card drawn on top (elevation for Android).
   cardList: {
     marginBottom: -130,
     zIndex: 2,
@@ -393,6 +451,8 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     width: "100%",
   },
+  // Shared style for the front and back. position: absolute stacks them,
+  // backfaceVisibility: hidden hides a side once it is rotated past 90 deg.
   cardSide: {
     position: "absolute",
     width: "100%",
@@ -419,6 +479,7 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
   },
+  // Dark layer over the background image so the white text is readable.
   cardOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(6,2,29,0.45)",
@@ -533,6 +594,8 @@ const styles = StyleSheet.create({
     opacity: 0.8,
   },
 
+  // White form box. paddingTop = overlap (130) + 30, so the first field
+  // starts below the bottom edge of the card.
   formInner: {
     backgroundColor: "#fff",
     paddingTop: 130 + 30,
@@ -569,6 +632,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
   },
+  // Used on narrow screens (isSmall): CVV goes below the expiry date.
   rowGroupStack: {
     flexDirection: "column",
   },
